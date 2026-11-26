@@ -363,11 +363,32 @@ def save_config(cfg):
 def available(plan):
     return [key for key, _, plans in ELEMENTS if plan in plans]
 
+def element_order(cfg, plan):
+    """플랜의 요소 그리기 순서. 설정에 없는 요소는 기본 순서상 바로 앞 요소 뒤에 끼운다"""
+    default = available(plan)
+    saved = dig(cfg, 'order', plan)
+    order = list(dict.fromkeys(k for k in saved if k in default)) if isinstance(saved, list) else []
+    for i, key in enumerate(default):
+        if key not in order:
+            prev = next((p for p in reversed(default[:i]) if p in order), None)
+            order.insert(order.index(prev) + 1 if prev else 0, key)
+    return order
+
+def set_order(cfg, plan, order):
+    """기본 순서와 같으면 설정에서 지워 둔다 (나중에 요소가 늘어도 기본 자리에 들어가게)"""
+    orders = cfg.setdefault('order', {})
+    if order == available(plan):
+        orders.pop(plan, None)
+    else:
+        orders[plan] = order
+    if not orders:
+        cfg.pop('order')
+
 def enabled_elements(cfg, plan):
     chosen = dig(cfg, 'elements', plan)
     if not isinstance(chosen, list):
         chosen = DEFAULTS[plan]
-    return [key for key in available(plan) if key in chosen]
+    return [key for key in element_order(cfg, plan) if key in chosen]
 
 def resolve_plan(cfg, usage, rate_limits=None):
     plan = cfg.get('plan', 'auto')
@@ -504,9 +525,27 @@ def edit_elements(cfg, plan, keys, turn_on):
     if keys:
         chosen = set(enabled_elements(cfg, plan))
         chosen = chosen | set(keys) if turn_on else chosen - set(keys)
-        cfg.setdefault('elements', {})[plan] = [k for k in available(plan) if k in chosen]
+        cfg.setdefault('elements', {})[plan] = [k for k in element_order(cfg, plan) if k in chosen]
     save_config(cfg)
     print(f"{PLAN_NAMES[plan]}: {' '.join(enabled_elements(cfg, plan))}")
+
+def reorder_elements(cfg, plan, keys):
+    """적은 요소를 그 순서대로 맨 앞에 두고, 나머지는 지금 순서를 유지한다"""
+    keys = list(dict.fromkeys(keys))
+    unknown = [k for k in keys if k not in [key for key, _, _ in ELEMENTS]]
+    if unknown:
+        sys.exit(f"없는 요소: {', '.join(unknown)}  (목록: claude-status --list)")
+    other_plan = [k for k in keys if k not in available(plan)]
+    if other_plan:
+        sys.exit(f"{PLAN_NAMES[plan]}에서는 쓸 수 없는 요소: {', '.join(other_plan)}  (대상 플랜은 --plan 으로 지정)")
+    order = keys + [k for k in element_order(cfg, plan) if k not in keys]
+    set_order(cfg, plan, order)
+    chosen = dig(cfg, 'elements', plan)
+    if isinstance(chosen, list):
+        cfg['elements'][plan] = [k for k in order if k in chosen]
+    save_config(cfg)
+    print(f"{PLAN_NAMES[plan]} 순서: {' '.join(order)}")
+    print(f"{PLAN_NAMES[plan]} 켜짐: {' '.join(enabled_elements(cfg, plan))}")
 
 def print_preview(cfg, plans):
     for plan in plans:
@@ -517,12 +556,13 @@ def run_config_ui(cfg):
     locale.setlocale(locale.LC_ALL, '')
     current, _ = describe_plan(cfg)
     chosen = {p: set(enabled_elements(cfg, p)) for p in PLANS}
+    order = {p: element_order(cfg, p) for p in PLANS}
     ui = {'tab': PLANS.index(current), 'row': 0, 'top': 0,
           'plan': cfg.get('plan', 'auto'), 'progress': cfg.get('progress', True)}
     plan_modes = ('auto',) + PLANS
 
     def rows():
-        return available(PLANS[ui['tab']]) + ['progress']
+        return order[PLANS[ui['tab']]] + ['progress']
 
     def put(scr, y, x, text, attr=0):
         h, w = scr.getmaxyx()
@@ -557,30 +597,58 @@ def run_config_ui(cfg):
             put(scr, 4 + line, 1, text, curses.A_BOLD if i == ui['row'] else 0)
 
         y = 5 + list_h
-        preview = plain(mock_status(plan, [k for k in available(plan) if k in chosen[plan]]).render())
+        preview = plain(mock_status(plan, [k for k in order[plan] if k in chosen[plan]]).render())
         put(scr, y, 1, '미리보기  ', curses.A_DIM)
         put(scr, y, 11, preview)
         mode = ui['plan']
         detect = f'{PLAN_NAMES[mode]}로 고정' if mode in PLANS else f'자동 (지금은 {PLAN_NAMES[current]})'
         put(scr, y + 1, 1, '플랜 감지  ', curses.A_DIM)
         put(scr, y + 1, 11, f'{detect}    p 바꾸기')
-        put(scr, y + 3, 1, '↑↓ 이동 · Space 켜기/끄기 · ←→ 플랜 · d 기본값 · Enter 저장 · q 취소', curses.A_DIM)
+        put(scr, y + 3, 1, '↑↓ 이동 · Space 켜기/끄기 · J/K 또는 Shift+↑↓ 순서 · ←→ 플랜 · d 기본값 · Enter 저장 · q 취소', curses.A_DIM)
         scr.refresh()
 
     arrows = {ord('A'): curses.KEY_UP, ord('B'): curses.KEY_DOWN, ord('C'): curses.KEY_RIGHT, ord('D'): curses.KEY_LEFT}
+    MOVE_UP, MOVE_DOWN = 'move_up', 'move_down'
+    shifted = {ord('A'): MOVE_UP, ord('B'): MOVE_DOWN}
 
     def read_key(scr):
         key = scr.getch()
+        if key in (curses.KEY_SR, ord('K')):
+            return MOVE_UP
+        if key in (curses.KEY_SF, ord('J')):
+            return MOVE_DOWN
+        if key > 255:
+            # Shift+화살표는 터미널에 따라 kUP2/kDN2 같은 확장 키로 온다
+            try:
+                name = curses.keyname(key)
+            except ValueError:
+                name = b''
+            if name.startswith(b'kUP') and name != b'kUP':
+                return MOVE_UP
+            if name.startswith(b'kDN') and name != b'kDN':
+                return MOVE_DOWN
         if key != 27:
             return key
-        # keypad가 못 알아본 화살표(ESC [ C 등)는 직접 해석하고, ESC만 오면 취소
+        # keypad가 못 알아본 화살표(ESC [ C, ESC [ 1 ; 2 A 등)는 직접 해석하고, ESC만 오면 취소
         scr.nodelay(True)
         try:
-            seq = [scr.getch(), scr.getch()]
+            seq = []
+            while len(seq) < 8:
+                c = scr.getch()
+                if c == -1:
+                    break
+                seq.append(c)
+                if len(seq) > 1 and (ord('A') <= c <= ord('Z') or ord('a') <= c <= ord('z') or c == ord('~')):
+                    break
         finally:
             scr.nodelay(False)
-        if seq[0] in (ord('['), ord('O')) and seq[1] in arrows:
-            return arrows[seq[1]]
+        if len(seq) >= 2 and seq[0] in (ord('['), ord('O')):
+            if len(seq) == 2 and seq[1] in arrows:
+                return arrows[seq[1]]
+            if ord(';') in seq and seq[-1] in shifted:   # ESC [ 1 ; <modifier> A/B
+                return shifted[seq[-1]]
+            if seq[-1] in arrows:
+                return arrows[seq[-1]]
         return 27
 
     def loop(scr):
@@ -596,7 +664,14 @@ def run_config_ui(cfg):
             key = read_key(scr)
             items = rows()
             plan = PLANS[ui['tab']]
-            if key in (curses.KEY_UP, ord('k')):
+            if key in (MOVE_UP, MOVE_DOWN):
+                # 현재 항목을 한 칸 옮기고 커서도 따라간다 (progress는 순서와 무관해 맨 아래 고정)
+                i = ui['row']
+                j = i + (-1 if key == MOVE_UP else 1)
+                if i < len(order[plan]) and 0 <= j < len(order[plan]):
+                    order[plan][i], order[plan][j] = order[plan][j], order[plan][i]
+                    ui['row'] = j
+            elif key in (curses.KEY_UP, ord('k')):
                 ui['row'] = (ui['row'] - 1) % len(items)
             elif key in (curses.KEY_DOWN, ord('j')):
                 ui['row'] = (ui['row'] + 1) % len(items)
@@ -611,6 +686,7 @@ def run_config_ui(cfg):
                     chosen[plan] ^= {item}
             elif key == ord('d'):
                 chosen[plan] = set(DEFAULTS[plan])
+                order[plan] = available(plan)
             elif key == ord('p'):
                 ui['plan'] = plan_modes[(plan_modes.index(ui['plan']) + 1) % len(plan_modes)] if ui['plan'] in plan_modes else 'auto'
             elif key in (10, 13, curses.KEY_ENTER):
@@ -623,7 +699,9 @@ def run_config_ui(cfg):
         return
     cfg['plan'] = ui['plan']
     cfg['progress'] = ui['progress']
-    cfg['elements'] = {p: [k for k in available(p) if k in chosen[p]] for p in PLANS}
+    cfg['elements'] = {p: [k for k in order[p] if k in chosen[p]] for p in PLANS}
+    for p in PLANS:
+        set_order(cfg, p, order[p])
     save_config(cfg)
     print(f'저장했습니다: {CONFIG_FILE}')
     print_preview(cfg, PLANS)
@@ -638,11 +716,12 @@ def parse_args(argv):
     parser.add_argument('--list', action='store_true', help='요소 목록과 플랜별 켜짐 상태')
     parser.add_argument('--enable', nargs='+', metavar='KEY', help='요소 켜기 (쉼표로 여러 개)')
     parser.add_argument('--disable', nargs='+', metavar='KEY', help='요소 끄기 (쉼표로 여러 개)')
-    parser.add_argument('--plan', choices=PLANS, help='--enable/--disable/--preview 대상 플랜 (기본: 지금 플랜)')
+    parser.add_argument('--order', nargs='+', metavar='KEY', help='그리는 순서 바꾸기: 적은 요소가 그 순서로 맨 앞에, 나머지는 지금 순서대로 (쉼표로 여러 개)')
+    parser.add_argument('--plan', choices=PLANS, help='--enable/--disable/--order/--preview 대상 플랜 (기본: 지금 플랜)')
     parser.add_argument('--set-plan', choices=('auto',) + PLANS, help='플랜 감지를 고정하거나 auto로 되돌림')
     parser.add_argument('--preview', action='store_true', help='예시 데이터로 플랜별 미리보기')
     args = parser.parse_args(argv)
-    for name in ('enable', 'disable'):
+    for name in ('enable', 'disable', 'order'):
         values = getattr(args, name)
         if values:
             setattr(args, name, [k.strip() for v in values for k in v.split(',') if k.strip()])
@@ -652,7 +731,7 @@ def main():
     args = parse_args(sys.argv[1:]) if len(sys.argv) > 1 else None
     cfg = load_config()
 
-    if args and (args.config or args.list or args.enable or args.disable or args.set_plan or args.preview):
+    if args and (args.config or args.list or args.enable or args.disable or args.order or args.set_plan or args.preview):
         if args.set_plan:
             cfg['plan'] = args.set_plan
             save_config(cfg)
@@ -662,6 +741,8 @@ def main():
             edit_elements(cfg, plan, args.enable, True)
         if args.disable:
             edit_elements(cfg, plan, args.disable, False)
+        if args.order:
+            reorder_elements(cfg, plan, args.order)
         if args.list:
             print_list(cfg)
         if args.preview:

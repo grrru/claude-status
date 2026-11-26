@@ -61,7 +61,7 @@ Enterprise  workspace/claude-status | main | Sonnet 4.6 | ctx 30% | $1.23 | mo 4
 | `reset` | 5h/7d 리셋까지 남은 시간 — `usage`가 켜져 있으면 각 창 옆에 (구독 전용) | `5h 12% (3h51m)` | ✔ | - |
 | `credits` | 이번 달 남은 크레딧 — `usage`가 켜져 있으면 그 옆에 (Enterprise 전용) | `(rem $551)` | - | |
 
-요소는 위 표의 순서대로 그립니다. 값이 없는 요소(PR이 없을 때의 `pr` 등)는 자리를 차지하지 않습니다.
+요소는 기본적으로 위 표의 순서대로 그리고, 순서는 플랜별로 바꿀 수 있습니다(아래 설정 참고). 값이 없는 요소(PR이 없을 때의 `pr` 등)는 자리를 차지하지 않습니다.
 `git_status`·`reset`·`credits`는 붙을 요소(`git`·`usage`)가 꺼져 있으면 `*↑1`, `5h ↻ 3h51m`, `rem $551`처럼 따로 표시됩니다.
 이와 별도로 `progress`(터미널 진행바, OSC 9;4)도 켜고 끌 수 있습니다.
 
@@ -71,7 +71,7 @@ Enterprise  workspace/claude-status | main | Sonnet 4.6 | ctx 30% | $1.23 | mo 4
 claude-status --config
 ```
 
-인터랙티브 설정 화면이 열립니다. `↑↓` 이동, `Space` 켜기/끄기, `←→` 플랜 탭 전환, `d` 기본값, `p` 플랜 감지 고정/자동, `Enter` 저장, `q` 취소. 아래쪽에 예시 데이터로 그린 미리보기가 나옵니다.
+인터랙티브 설정 화면이 열립니다. `↑↓` 이동, `Space` 켜기/끄기, `J`/`K` 또는 `Shift+↑↓` 현재 요소를 아래/위로 옮기기, `←→` 플랜 탭 전환, `d` 기본값(켜짐·순서 모두), `p` 플랜 감지 고정/자동, `Enter` 저장, `q` 취소. 아래쪽에 예시 데이터로 그린 미리보기가 나옵니다.
 
 명령으로 바꿀 수도 있습니다. `--plan`을 빼면 지금 감지된 플랜에 적용합니다.
 
@@ -80,11 +80,13 @@ claude-status --list                                    # 요소 목록과 플�
 claude-status --enable cost,lines --plan subscription   # 켜기
 claude-status --disable reset                           # 끄기
 claude-status --disable progress                        # 터미널 진행바 끄기
+claude-status --order model,usage,dir                   # 순서: 적은 요소를 맨 앞에, 나머지는 지금 순서대로
 claude-status --set-plan enterprise                     # 플랜 감지 고정 (auto로 되돌리기)
 claude-status --preview                                 # 플랜별 미리보기
 ```
 
 설정은 `~/.claude/claude-status.json`에 저장됩니다. 파일이 없거나 플랜 항목이 없으면 기본 요소를 씁니다.
+`order`는 순서를 바꾼 플랜에만 생기고, 여기 빠진 요소는 기본 순서상 자기 자리에 들어갑니다.
 
 ```json
 {
@@ -93,6 +95,9 @@ claude-status --preview                                 # 플랜별 미리보기
   "elements": {
     "subscription": ["dir", "git", "model", "context", "usage", "reset"],
     "enterprise": ["dir", "git", "model", "context", "cost", "usage"]
+  },
+  "order": {
+    "subscription": ["model", "usage", "reset", "dir", "git", "context"]
   }
 }
 ```
