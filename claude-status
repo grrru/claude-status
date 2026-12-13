@@ -186,6 +186,10 @@ class Status:
         return self._git
 
     def percent_used(self):
+        if is_antigravity(self.p):
+            pct = dig(self.p, 'context_window', 'used_percentage')
+            if isinstance(pct, (int, float)):
+                return int(round(pct))
         size = dig(self.p, 'context_window', 'context_window_size')
         current = dig(self.p, 'context_window', 'current_usage')
         if not size or not isinstance(current, dict):
@@ -405,7 +409,63 @@ def needs_api(plan, elements, rate_limits):
     # 구독 플랜은 statusLine 입력의 rate_limits에 5h/7d가 실시간으로 들어온다
     return bool({'usage', 'reset'} & set(elements)) and not usage_api.has_windows(None, rate_limits)
 
+def is_antigravity(payload):
+    return isinstance(payload, dict) and payload.get('product') == 'antigravity'
+
+def _pick_agy_bucket(quota, prefixes, suffix):
+    for prefix in prefixes:
+        bucket = quota.get(f'{prefix}-{suffix}')
+        if isinstance(bucket, dict) and not bucket.get('disabled') and bucket.get('remaining_fraction') is not None:
+            return bucket
+    for key, bucket in quota.items():
+        if key.endswith(f'-{suffix}') and isinstance(bucket, dict) and not bucket.get('disabled') and bucket.get('remaining_fraction') is not None:
+            return bucket
+    return None
+
+def normalize_antigravity_payload(payload):
+    """Antigravity CLI (agy) statusLine JSON을 claude-status 형식으로 정규화"""
+    if not is_antigravity(payload):
+        return payload
+    p = dict(payload)
+    model = p.get('model') if isinstance(p.get('model'), dict) else {}
+    model_name = f"{model.get('id') or ''} {model.get('display_name') or ''}".lower()
+
+    if not p.get('effort') and model.get('effort'):
+        p['effort'] = {'level': model['effort']}
+
+    cost = p.get('cost')
+    if isinstance(cost, dict) and 'total_cost_usd' not in cost and cost.get('total_usd') is not None:
+        p['cost'] = {**cost, 'total_cost_usd': cost['total_usd']}
+
+    quota = p.get('quota')
+    if isinstance(quota, dict) and not p.get('rate_limits'):
+        prefixes = ('3p', 'gemini') if any(k in model_name for k in ('claude', 'gpt')) else ('gemini', '3p')
+        now = time.time()
+        rate_limits = {}
+        for suffix, target_key in (('5h', 'five_hour'), ('weekly', 'seven_day')):
+            bucket = _pick_agy_bucket(quota, prefixes, suffix)
+            if not bucket:
+                continue
+            rem = max(0.0, min(1.0, float(bucket['remaining_fraction'])))
+            entry = {'used_percentage': (1.0 - rem) * 100.0}
+            if isinstance(bucket.get('reset_in_seconds'), (int, float)) and bucket['reset_in_seconds'] > 0:
+                entry['resets_at'] = now + float(bucket['reset_in_seconds'])
+            elif bucket.get('reset_time'):
+                entry['resets_at'] = bucket['reset_time']
+            rate_limits[target_key] = entry
+        if rate_limits:
+            p['rate_limits'] = rate_limits
+    return p
+
 def build_status(payload, cfg):
+    if is_antigravity(payload):
+        payload = normalize_antigravity_payload(payload)
+        plan = 'subscription'
+        elements = enabled_elements(cfg, plan)
+        tier = (payload.get('plan_tier') or '').lower()
+        usage = {'subscription_type': tier} if tier else {}
+        return Status(payload, plan, elements, usage)
+
     rate_limits = payload.get('rate_limits')
     usage = usage_api.load_cache() if usage_api else None
     plan = resolve_plan(cfg, usage, rate_limits)
@@ -763,11 +823,12 @@ def main():
             payload = {}
 
     status = build_status(payload, cfg)
-    # Claude Code는 출력을 가로채므로 터미널 너비를 COLUMNS로 넘겨준다
+    # Claude Code는 COLUMNS로, agy는 payload.terminal_width로 터미널 너비를 넘겨준다
     cols = os.environ.get('COLUMNS', '')
-    print(status.render(int(cols) if cols.isdigit() else None))
+    term_cols = int(cols) if cols.isdigit() else (payload.get('terminal_width') if isinstance(payload.get('terminal_width'), int) else None)
+    print(status.render(term_cols))
 
-    if cfg.get('progress', True) and not (args and args.no_progress):
+    if cfg.get('progress', True) and not (args and args.no_progress) and not is_antigravity(payload):
         emit_progress(status.percent_used())
 
 main()
