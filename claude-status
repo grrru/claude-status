@@ -25,8 +25,9 @@ def ctx_color(pct):
 
 CONFIG_FILE = os.path.expanduser('~/.claude/claude-status.json')
 
-PLANS = ('subscription', 'enterprise')
-PLAN_NAMES = {'subscription': '구독 (Pro/Max/Team)', 'enterprise': 'Enterprise'}
+CLAUDE_PLANS = ('subscription', 'enterprise')
+PLANS = CLAUDE_PLANS + ('agy',)
+PLAN_NAMES = {'subscription': '구독 (Pro/Max/Team)', 'enterprise': 'Enterprise', 'agy': 'agy'}
 
 # (키, 설명, 쓸 수 있는 플랜) — 이 순서대로 그린다
 ELEMENTS = [
@@ -48,13 +49,14 @@ ELEMENTS = [
     ('duration',       '세션 경과 시간',                   PLANS),
     ('plan',           '플랜 이름',                        PLANS),
     ('usage',          '사용량 (구독: 5h/7d, Enterprise: 월 크레딧)', PLANS),
-    ('reset',          '5h/7d 리셋까지 남은 시간 (usage 옆에)', ('subscription',)),
+    ('reset',          '5h/7d 리셋까지 남은 시간 (usage 옆에)', ('subscription', 'agy')),
     ('credits',        '이번 달 남은 크레딧 (usage 옆에)',      ('enterprise',)),
 ]
 
 DEFAULTS = {
     'subscription': ['dir', 'git', 'model', 'context', 'usage', 'reset'],
     'enterprise': ['dir', 'git', 'model', 'context', 'usage', 'cost'],
+    'agy': ['dir', 'git', 'model', 'context', 'usage', 'reset'],
 }
 
 PROGRESS_DESC = '터미널 진행바 (OSC 9;4, 두 플랜 공통)'
@@ -396,7 +398,7 @@ def enabled_elements(cfg, plan):
 
 def resolve_plan(cfg, usage, rate_limits=None):
     plan = cfg.get('plan', 'auto')
-    if plan in PLANS:
+    if plan in CLAUDE_PLANS:
         return plan
     return usage_api.detect_plan(usage, rate_limits) if usage_api else 'subscription'
 
@@ -460,7 +462,7 @@ def normalize_antigravity_payload(payload):
 def build_status(payload, cfg):
     if is_antigravity(payload):
         payload = normalize_antigravity_payload(payload)
-        plan = 'subscription'
+        plan = 'agy'
         elements = enabled_elements(cfg, plan)
         tier = (payload.get('plan_tier') or '').lower()
         usage = {'subscription_type': tier} if tier else {}
@@ -512,12 +514,14 @@ def mock_status(plan, elements):
         },
         'prompt_cache': {'warm': True, 'caching_observed': True, 'ttl': '1h', 'hit_ratio': 0.73},
     }
-    if plan == 'subscription':
+    if plan in ('subscription', 'agy'):
         payload['rate_limits'] = {
             'five_hour': {'used_percentage': 12, 'resets_at': now + 3 * 3600 + 51 * 60 + 30},
             'seven_day': {'used_percentage': 9, 'resets_at': now + 3 * 86400 + 9 * 3600 + 30},
         }
-        usage = {'subscription_type': 'max'}
+        usage = {'subscription_type': 'max' if plan == 'subscription' else 'pro'}
+        if plan == 'agy':
+            payload['model'] = {'id': 'gemini-4-neon', 'display_name': 'Gemini Neon'}
     else:
         usage = {'subscription_type': 'enterprise',
                  'extra_usage': {'is_enabled': True, 'used_credits': 44900, 'monthly_limit': 100000, 'utilization': 44.9}}
@@ -554,7 +558,7 @@ def example(key, plan):
 def describe_plan(cfg):
     usage = usage_api.load_cache() if usage_api else None
     plan = resolve_plan(cfg, usage)
-    if cfg.get('plan', 'auto') in PLANS:
+    if cfg.get('plan', 'auto') in CLAUDE_PLANS:
         return plan, f'{PLAN_NAMES[plan]} (고정)'
     sub = (usage or {}).get('subscription_type')
     return plan, f"{PLAN_NAMES[plan]} (자동 감지{': ' + sub if sub else ''})"
@@ -564,12 +568,12 @@ def print_list(cfg):
     on = {p: set(enabled_elements(cfg, p)) for p in PLANS}
     print(f'현재 플랜  {desc}')
     print(f'설정 파일  {CONFIG_FILE}\n')
-    print(f"{pad('요소', 16)}{pad('구독', 6)}{pad('Ent', 6)}{pad('설명', 46)}예시")
+    print(f"{pad('요소', 16)}{pad('구독', 6)}{pad('Ent', 6)}{pad('agy', 6)}{pad('설명', 46)}예시")
     for key, desc, plans in ELEMENTS:
         marks = ''.join(pad(('✔' if key in on[p] else '·') if p in plans else '-', 6) for p in PLANS)
         print(f'{pad(key, 16)}{marks}{pad(desc, 46)}{example(key, plan)}')
     progress = '✔' if cfg.get('progress', True) else '·'
-    print(f"{pad('progress', 16)}{pad(progress, 6)}{pad(progress, 6)}{PROGRESS_DESC}")
+    print(f"{pad('progress', 16)}{pad(progress, 6)}{pad(progress, 6)}{pad('-', 6)}{PROGRESS_DESC}")
 
 def edit_elements(cfg, plan, keys, turn_on):
     keys = list(dict.fromkeys(keys))
@@ -611,15 +615,16 @@ def print_preview(cfg, plans):
     for plan in plans:
         print(f'{pad(PLAN_NAMES[plan], 20)}{mock_status(plan, enabled_elements(cfg, plan)).render()}')
 
-def run_config_ui(cfg):
+def run_config_ui(cfg, initial_plan=None):
     import curses, locale
     locale.setlocale(locale.LC_ALL, '')
     current, _ = describe_plan(cfg)
     chosen = {p: set(enabled_elements(cfg, p)) for p in PLANS}
     order = {p: element_order(cfg, p) for p in PLANS}
-    ui = {'tab': PLANS.index(current), 'row': 0, 'top': 0,
+    start_plan = initial_plan if initial_plan in PLANS else current
+    ui = {'tab': PLANS.index(start_plan), 'row': 0, 'top': 0,
           'plan': cfg.get('plan', 'auto'), 'progress': cfg.get('progress', True)}
-    plan_modes = ('auto',) + PLANS
+    plan_modes = ('auto',) + CLAUDE_PLANS
 
     def rows():
         return order[PLANS[ui['tab']]] + ['progress']
@@ -661,7 +666,7 @@ def run_config_ui(cfg):
         put(scr, y, 1, '미리보기  ', curses.A_DIM)
         put(scr, y, 11, preview)
         mode = ui['plan']
-        detect = f'{PLAN_NAMES[mode]}로 고정' if mode in PLANS else f'자동 (지금은 {PLAN_NAMES[current]})'
+        detect = f'{PLAN_NAMES[mode]}로 고정' if mode in CLAUDE_PLANS else f'자동 (지금은 {PLAN_NAMES[current]})'
         put(scr, y + 1, 1, '플랜 감지  ', curses.A_DIM)
         put(scr, y + 1, 11, f'{detect}    p 바꾸기')
         put(scr, y + 3, 1, '↑↓ 이동 · Space 켜기/끄기 · J/K 또는 Shift+↑↓ 순서 · ←→ 플랜 · d 기본값 · Enter 저장 · q 취소', curses.A_DIM)
@@ -777,8 +782,8 @@ def parse_args(argv):
     parser.add_argument('--enable', nargs='+', metavar='KEY', help='요소 켜기 (쉼표로 여러 개)')
     parser.add_argument('--disable', nargs='+', metavar='KEY', help='요소 끄기 (쉼표로 여러 개)')
     parser.add_argument('--order', nargs='+', metavar='KEY', help='그리는 순서 바꾸기: 적은 요소가 그 순서로 맨 앞에, 나머지는 지금 순서대로 (쉼표로 여러 개)')
-    parser.add_argument('--plan', choices=PLANS, help='--enable/--disable/--order/--preview 대상 플랜 (기본: 지금 플랜)')
-    parser.add_argument('--set-plan', choices=('auto',) + PLANS, help='플랜 감지를 고정하거나 auto로 되돌림')
+    parser.add_argument('--plan', choices=PLANS, help='--enable/--disable/--order/--preview/--config 대상 플랜 (기본: 지금 플랜)')
+    parser.add_argument('--set-plan', choices=('auto',) + CLAUDE_PLANS, help='플랜 감지를 고정하거나 auto로 되돌림')
     parser.add_argument('--preview', action='store_true', help='예시 데이터로 플랜별 미리보기')
     args = parser.parse_args(argv)
     for name in ('enable', 'disable', 'order'):
@@ -810,7 +815,7 @@ def main():
         if args.config:
             if not sys.stdin.isatty():
                 sys.exit('--config는 터미널에서 실행하세요.')
-            run_config_ui(cfg)
+            run_config_ui(cfg, args.plan)
         return
 
     payload = {}

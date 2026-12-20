@@ -105,7 +105,9 @@ claude-status --preview                                 # 플랜별 미리보기
 ## 설치
 
 ```bash
-./install.sh
+./install.sh          # Claude Code (기본값)
+./install.sh claude   # Claude Code
+./install.sh agy      # Antigravity CLI
 ```
 
 | 파일 | 설치 경로 |
@@ -113,7 +115,12 @@ claude-status --preview                                 # 플랜별 미리보기
 | `claude-status` | `~/.local/bin/claude-status` |
 | `claude-usage` | `~/.local/bin/claude-usage` |
 
-`~/.claude/settings.json`의 `statusLine`도 자동으로 설정되고, 설치가 끝나면 요소 선택 화면(`claude-status --config`)이 열립니다. 선택 화면 없이 설치만 하려면 `./install.sh --no-config`.
+대상별 설정 파일의 `statusLine`도 자동으로 설정되고, 설치가 끝나면 요소 선택 화면(`claude-status --config`)이 열립니다. 선택 화면 없이 설치만 하려면 `--no-config` 옵션을 붙입니다.
+
+| 대상 | 설정 파일 |
+|------|----------|
+| `claude` (기본값) | `~/.claude/settings.json` |
+| `agy` | `~/.gemini/antigravity-cli/settings.json` |
 
 ## 요구사항
 
